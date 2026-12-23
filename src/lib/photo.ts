@@ -20,7 +20,10 @@ export async function compressImage(file: File, maxPx = 1080, quality = 0.7): Pr
         quality,
       );
     };
-    img.onerror = reject;
+    img.onerror = (error) => {
+      URL.revokeObjectURL(url);
+      reject(error);
+    };
     img.src = url;
   });
 }
