@@ -25,7 +25,9 @@ export async function pullAll(): Promise<void> {
   pulling = true;
   try {
     for (const table of TABLES) {
-      const { data, error, status } = await supabase.from(table).select("*");
+      const { data, error, status, count } = await supabase
+        .from(table)
+        .select("*", { count: "exact" });
       if (error) {
         // Expired/invalid JWT: refresh so the next trigger can resume.
         if (status === 401 || status === 403 || error.code === "PGRST301") {
@@ -34,7 +36,6 @@ export async function pullAll(): Promise<void> {
         continue;
       }
       const rows = (data ?? []) as Array<Record<string, unknown> & { id: string }>;
-      if (!rows.length) continue;
       await db.transaction("rw", db.table(table), async () => {
         for (const row of rows) {
           const local = (await db.table(table).get(row.id)) as { _dirty?: number } | undefined;
@@ -42,6 +43,23 @@ export async function pullAll(): Promise<void> {
           // owns that row until its flush succeeds.
           if (local?._dirty) continue;
           await db.table(table).put({ ...row, _dirty: 0 });
+        }
+        // A successful select is the full server set for this table (errors
+        // `continue` above), so a non-dirty local row missing from it was
+        // deleted on another device — remove it here too, including when
+        // the server table is now empty. Dirty rows stay: they haven't
+        // been pushed yet. The exact count guards against a truncated
+        // response (e.g. a server row limit) looking like mass deletion.
+        if (count === null || rows.length < count) return;
+        const serverIds = new Set(rows.map((row) => row.id));
+        const localRows = (await db.table(table).toArray()) as Array<{
+          id: string;
+          _dirty?: number;
+        }>;
+        for (const local of localRows) {
+          if (!local._dirty && !serverIds.has(local.id)) {
+            await db.table(table).delete(local.id);
+          }
         }
       });
     }
